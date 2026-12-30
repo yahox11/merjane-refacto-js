@@ -1,9 +1,8 @@
 import {type Cradle} from '@fastify/awilix';
 import {type INotificationService} from '../notifications.port.js';
 import {type Product} from '@/db/schema.js';
+import {decide, type ProductNotification} from '@/domain/product-rules.js';
 import {type ProductRepository} from '@/repositories/product.repository.js';
-
-const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 export class ProductService {
 	private readonly notificationService: INotificationService;
@@ -15,78 +14,34 @@ export class ProductService {
 	}
 
 	public async processOrderedProduct(product: Product): Promise<void> {
-		switch (product.type) {
-			case 'NORMAL': {
-				await this.processNormalProduct(product);
-				break;
-			}
+		const {available, notification} = decide(product, new Date());
 
-			case 'SEASONAL': {
-				await this.processSeasonalProduct(product);
-				break;
-			}
+		// Notify before saving, as the original code did
+		if (notification) {
+			this.notify(product.name, notification);
+		}
 
-			case 'EXPIRABLE': {
-				await this.processExpirableProduct(product);
-				break;
-			}
-
-			default: {
-				// Unknown types are ignored
-				break;
-			}
+		if (available !== product.available) {
+			await this.productRepository.updateAvailable(product.id, available);
 		}
 	}
 
-	private async processNormalProduct(product: Product): Promise<void> {
-		if (product.available > 0) {
-			await this.sellOneUnit(product);
-		} else if (product.leadTime > 0) {
-			this.notifyDelay(product);
+	private notify(productName: string, notification: ProductNotification): void {
+		switch (notification.kind) {
+			case 'DELAY': {
+				this.notificationService.sendDelayNotification(notification.leadTime, productName);
+				break;
+			}
+
+			case 'OUT_OF_STOCK': {
+				this.notificationService.sendOutOfStockNotification(productName);
+				break;
+			}
+
+			case 'EXPIRED': {
+				this.notificationService.sendExpirationNotification(productName, notification.expiryDate);
+				break;
+			}
 		}
-	}
-
-	private async processSeasonalProduct(product: Product): Promise<void> {
-		const now = new Date();
-		const seasonStart = product.seasonStartDate!;
-		const seasonEnd = product.seasonEndDate!;
-		const isInSeason = seasonStart < now && now < seasonEnd;
-		const restockDate = new Date(now.getTime() + (product.leadTime * DAY_IN_MS));
-
-		if (isInSeason && product.available > 0) {
-			await this.sellOneUnit(product);
-		} else if (restockDate > seasonEnd) {
-			this.notificationService.sendOutOfStockNotification(product.name);
-			await this.clearStock(product);
-		} else if (now < seasonStart) {
-			// The stock is kept for the upcoming season
-			this.notificationService.sendOutOfStockNotification(product.name);
-		} else {
-			this.notifyDelay(product);
-		}
-	}
-
-	private async processExpirableProduct(product: Product): Promise<void> {
-		const expiryDate = product.expiryDate!;
-		const isExpired = expiryDate <= new Date();
-
-		if (product.available > 0 && !isExpired) {
-			await this.sellOneUnit(product);
-		} else {
-			this.notificationService.sendExpirationNotification(product.name, expiryDate);
-			await this.clearStock(product);
-		}
-	}
-
-	private async sellOneUnit(product: Product): Promise<void> {
-		await this.productRepository.updateAvailable(product.id, product.available - 1);
-	}
-
-	private async clearStock(product: Product): Promise<void> {
-		await this.productRepository.updateAvailable(product.id, 0);
-	}
-
-	private notifyDelay(product: Product): void {
-		this.notificationService.sendDelayNotification(product.leadTime, product.name);
 	}
 }
