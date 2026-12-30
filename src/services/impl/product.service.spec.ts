@@ -11,6 +11,12 @@ import {type ProductRepository} from '@/repositories/product.repository.js';
 const NOW = new Date('2024-06-15T12:00:00.000Z');
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
+type ExpectedNotifications = {
+	delay?: Array<[leadTime: number, productName: string]>;
+	outOfStock?: Array<[productName: string]>;
+	expiration?: Array<[productName: string, expiryDate: Date]>;
+};
+
 describe('ProductService', () => {
 	let notificationService: DeepMockProxy<INotificationService>;
 	let productRepository: DeepMockProxy<ProductRepository>;
@@ -32,21 +38,21 @@ describe('ProductService', () => {
 			await productService.processOrderedProduct(buildProduct({type: 'NORMAL', available: 1}));
 
 			expectStockUpdatedTo(0);
-			expectNoNotification();
+			expectOnlyNotifications({});
 		});
 
 		it('announces the delay when out of stock', async () => {
 			await productService.processOrderedProduct(buildProduct({type: 'NORMAL', available: 0, leadTime: 15}));
 
 			expectStockUnchanged();
-			expect(notificationService.sendDelayNotification.mock.calls).toEqual([[15, 'Product']]);
+			expectOnlyNotifications({delay: [[15, 'Product']]});
 		});
 
 		it('announces nothing when out of stock without lead time', async () => {
 			await productService.processOrderedProduct(buildProduct({type: 'NORMAL', available: 0, leadTime: 0}));
 
 			expectStockUnchanged();
-			expectNoNotification();
+			expectOnlyNotifications({});
 		});
 	});
 
@@ -57,28 +63,28 @@ describe('ProductService', () => {
 			await productService.processOrderedProduct(buildProduct({...season, available: 5}));
 
 			expectStockUpdatedTo(4);
-			expectNoNotification();
+			expectOnlyNotifications({});
 		});
 
 		it('announces the delay when the restock lands exactly at the end of the season', async () => {
 			await productService.processOrderedProduct(buildProduct({...season, available: 0, leadTime: 10}));
 
 			expectStockUnchanged();
-			expect(notificationService.sendDelayNotification.mock.calls).toEqual([[10, 'Product']]);
+			expectOnlyNotifications({delay: [[10, 'Product']]});
 		});
 
 		it('announces the unavailability when the restock lands after the season', async () => {
 			await productService.processOrderedProduct(buildProduct({...season, available: 0, leadTime: 11}));
 
 			expectStockUpdatedTo(0);
-			expect(notificationService.sendOutOfStockNotification.mock.calls).toEqual([['Product']]);
+			expectOnlyNotifications({outOfStock: [['Product']]});
 		});
 
 		it('keeps the stock when the season has not started', async () => {
 			await productService.processOrderedProduct(buildProduct({...season, seasonStartDate: daysFromNow(1), available: 5}));
 
 			expectStockUnchanged();
-			expect(notificationService.sendOutOfStockNotification.mock.calls).toEqual([['Product']]);
+			expectOnlyNotifications({outOfStock: [['Product']]});
 		});
 
 		it('clears the stock when the season has not started and the restock lands after it', async () => {
@@ -87,14 +93,14 @@ describe('ProductService', () => {
 			}));
 
 			expectStockUpdatedTo(0);
-			expect(notificationService.sendOutOfStockNotification.mock.calls).toEqual([['Product']]);
+			expectOnlyNotifications({outOfStock: [['Product']]});
 		});
 
 		it('does not sell at the exact start of the season', async () => {
 			await productService.processOrderedProduct(buildProduct({...season, seasonStartDate: NOW, available: 5}));
 
 			expectStockUnchanged();
-			expect(notificationService.sendDelayNotification.mock.calls).toEqual([[1, 'Product']]);
+			expectOnlyNotifications({delay: [[1, 'Product']]});
 		});
 	});
 
@@ -103,14 +109,14 @@ describe('ProductService', () => {
 			await productService.processOrderedProduct(buildProduct({type: 'EXPIRABLE', available: 5, expiryDate: daysFromNow(1)}));
 
 			expectStockUpdatedTo(4);
-			expectNoNotification();
+			expectOnlyNotifications({});
 		});
 
 		it('is expired at the exact expiry date', async () => {
 			await productService.processOrderedProduct(buildProduct({type: 'EXPIRABLE', available: 5, expiryDate: NOW}));
 
 			expectStockUpdatedTo(0);
-			expect(notificationService.sendExpirationNotification.mock.calls).toEqual([['Product', NOW]]);
+			expectOnlyNotifications({expiration: [['Product', NOW]]});
 		});
 	});
 
@@ -118,7 +124,7 @@ describe('ProductService', () => {
 		await productService.processOrderedProduct(buildProduct({type: 'UNKNOWN'}));
 
 		expectStockUnchanged();
-		expectNoNotification();
+		expectOnlyNotifications({});
 	});
 
 	function daysFromNow(days: number): Date {
@@ -147,9 +153,9 @@ describe('ProductService', () => {
 		expect(productRepository.updateAvailable).not.toHaveBeenCalled();
 	}
 
-	function expectNoNotification() {
-		expect(notificationService.sendDelayNotification).not.toHaveBeenCalled();
-		expect(notificationService.sendOutOfStockNotification).not.toHaveBeenCalled();
-		expect(notificationService.sendExpirationNotification).not.toHaveBeenCalled();
+	function expectOnlyNotifications({delay = [], outOfStock = [], expiration = []}: ExpectedNotifications) {
+		expect(notificationService.sendDelayNotification.mock.calls).toEqual(delay);
+		expect(notificationService.sendOutOfStockNotification.mock.calls).toEqual(outOfStock);
+		expect(notificationService.sendExpirationNotification.mock.calls).toEqual(expiration);
 	}
 });

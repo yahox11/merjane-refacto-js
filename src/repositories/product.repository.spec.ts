@@ -8,6 +8,10 @@ import {products} from '@/db/schema.js';
 import {type Database} from '@/db/type.js';
 
 describe('ProductRepository', () => {
+	const cable = {
+		id: 1, type: 'NORMAL', name: 'Cable', available: 5, leadTime: 15,
+	};
+
 	let database: Database;
 	let databaseName: string;
 	let closeDatabase: () => void;
@@ -22,14 +26,21 @@ describe('ProductRepository', () => {
 	});
 
 	it('updates the stock of the given product only', async () => {
-		const cable = {
-			id: 1, type: 'NORMAL', name: 'Cable', available: 5, leadTime: 15,
-		};
 		const dongle = {...cable, id: 2, name: 'Dongle'};
 		await database.insert(products).values([cable, dongle]);
 
 		await new ProductRepository({db: database}).updateAvailable(cable.id, 4);
 
-		expect(await database.select().from(products)).toMatchObject([{...cable, available: 4}, dongle]);
+		const savedProducts = await database.select().from(products).orderBy(products.id);
+		expect(savedProducts).toMatchObject([{...cable, available: 4}, dongle]);
+	});
+
+	it('does not update another product when the given id does not exist', async () => {
+		await database.insert(products).values(cable);
+
+		await new ProductRepository({db: database}).updateAvailable(999, 4);
+
+		const savedProducts = await database.select().from(products);
+		expect(savedProducts).toMatchObject([cable]);
 	});
 });
