@@ -1,48 +1,92 @@
 import {type Cradle} from '@fastify/awilix';
-import {eq} from 'drizzle-orm';
 import {type INotificationService} from '../notifications.port.js';
-import {products, type Product} from '@/db/schema.js';
-import {type Database} from '@/db/type.js';
+import {type Product} from '@/db/schema.js';
+import {type ProductRepository} from '@/repositories/product.repository.js';
+
+const DAY_IN_MS = 24 * 60 * 60 * 1000;
 
 export class ProductService {
-	private readonly ns: INotificationService;
-	private readonly db: Database;
+	private readonly notificationService: INotificationService;
+	private readonly productRepository: ProductRepository;
 
-	public constructor({ns, db}: Pick<Cradle, 'ns' | 'db'>) {
-		this.ns = ns;
-		this.db = db;
+	public constructor({ns, productRepository}: Pick<Cradle, 'ns' | 'productRepository'>) {
+		this.notificationService = ns;
+		this.productRepository = productRepository;
 	}
 
-	public async notifyDelay(leadTime: number, p: Product): Promise<void> {
-		p.leadTime = leadTime;
-		await this.db.update(products).set(p).where(eq(products.id, p.id));
-		this.ns.sendDelayNotification(leadTime, p.name);
-	}
+	public async processOrderedProduct(product: Product): Promise<void> {
+		switch (product.type) {
+			case 'NORMAL': {
+				await this.processNormalProduct(product);
+				break;
+			}
 
-	public async handleSeasonalProduct(p: Product): Promise<void> {
-		const currentDate = new Date();
-		const d = 1000 * 60 * 60 * 24;
-		if (new Date(currentDate.getTime() + (p.leadTime * d)) > p.seasonEndDate!) {
-			this.ns.sendOutOfStockNotification(p.name);
-			p.available = 0;
-			await this.db.update(products).set(p).where(eq(products.id, p.id));
-		} else if (p.seasonStartDate! > currentDate) {
-			this.ns.sendOutOfStockNotification(p.name);
-			await this.db.update(products).set(p).where(eq(products.id, p.id));
-		} else {
-			await this.notifyDelay(p.leadTime, p);
+			case 'SEASONAL': {
+				await this.processSeasonalProduct(product);
+				break;
+			}
+
+			case 'EXPIRABLE': {
+				await this.processExpirableProduct(product);
+				break;
+			}
+
+			default: {
+				// Unknown types are ignored
+				break;
+			}
 		}
 	}
 
-	public async handleExpiredProduct(p: Product): Promise<void> {
-		const currentDate = new Date();
-		if (p.available > 0 && p.expiryDate! > currentDate) {
-			p.available -= 1;
-			await this.db.update(products).set(p).where(eq(products.id, p.id));
-		} else {
-			this.ns.sendExpirationNotification(p.name, p.expiryDate!);
-			p.available = 0;
-			await this.db.update(products).set(p).where(eq(products.id, p.id));
+	private async processNormalProduct(product: Product): Promise<void> {
+		if (product.available > 0) {
+			await this.sellOneUnit(product);
+		} else if (product.leadTime > 0) {
+			this.notifyDelay(product);
 		}
+	}
+
+	private async processSeasonalProduct(product: Product): Promise<void> {
+		const now = new Date();
+		const seasonStart = product.seasonStartDate!;
+		const seasonEnd = product.seasonEndDate!;
+		const isInSeason = seasonStart < now && now < seasonEnd;
+		const restockDate = new Date(now.getTime() + (product.leadTime * DAY_IN_MS));
+
+		if (isInSeason && product.available > 0) {
+			await this.sellOneUnit(product);
+		} else if (restockDate > seasonEnd) {
+			this.notificationService.sendOutOfStockNotification(product.name);
+			await this.clearStock(product);
+		} else if (now < seasonStart) {
+			// The stock is kept for the upcoming season
+			this.notificationService.sendOutOfStockNotification(product.name);
+		} else {
+			this.notifyDelay(product);
+		}
+	}
+
+	private async processExpirableProduct(product: Product): Promise<void> {
+		const expiryDate = product.expiryDate!;
+		const isExpired = expiryDate <= new Date();
+
+		if (product.available > 0 && !isExpired) {
+			await this.sellOneUnit(product);
+		} else {
+			this.notificationService.sendExpirationNotification(product.name, expiryDate);
+			await this.clearStock(product);
+		}
+	}
+
+	private async sellOneUnit(product: Product): Promise<void> {
+		await this.productRepository.updateAvailable(product.id, product.available - 1);
+	}
+
+	private async clearStock(product: Product): Promise<void> {
+		await this.productRepository.updateAvailable(product.id, 0);
+	}
+
+	private notifyDelay(product: Product): void {
+		this.notificationService.sendDelayNotification(product.leadTime, product.name);
 	}
 }

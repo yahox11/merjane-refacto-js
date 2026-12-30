@@ -4,7 +4,10 @@ import {type FastifyBaseLogger, type FastifyInstance} from 'fastify';
 import {type INotificationService} from '@/services/notifications.port.js';
 import {NotificationService} from '@/services/impl/notification.service.js';
 import {type Database} from '@/db/type.js';
+import {OrderService} from '@/services/impl/order.service.js';
 import {ProductService} from '@/services/impl/product.service.js';
+import {OrderRepository} from '@/repositories/order.repository.js';
+import {ProductRepository} from '@/repositories/product.repository.js';
 
 declare module '@fastify/awilix' {
 
@@ -12,7 +15,10 @@ declare module '@fastify/awilix' {
 		logger: FastifyBaseLogger;
 		db: Database;
 		ns: INotificationService;
-		ps: ProductService;
+		orderRepository: OrderRepository;
+		productRepository: ProductRepository;
+		orderService: OrderService;
+		productService: ProductService;
 	}
 }
 
@@ -29,7 +35,12 @@ export async function configureDiContext(
 		ns: asClass(NotificationService),
 	});
 	diContainer.register({
-		ps: asClass(ProductService),
+		orderRepository: asClass(OrderRepository),
+		productRepository: asClass(ProductRepository),
+	});
+	diContainer.register({
+		orderService: asClass(OrderService),
+		productService: asClass(ProductService),
 	});
 }
 
